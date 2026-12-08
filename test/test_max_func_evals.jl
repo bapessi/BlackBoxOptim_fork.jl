@@ -53,3 +53,36 @@ end
     @test BlackBoxOptim.stop_reason(res) == "No progress for more than $(max_steps_without_progress) iterations"
     @test BlackBoxOptim.iterations(res) == max_steps_without_progress + 2
 end
+
+@testset "MaxStepsWithoutProgress defaults, resets and saved controllers" begin
+    opts = (; SearchRange = (-5.0, 5.0), NumDimensions = 2, Method = :random_search, TraceMode = :silent)
+    # `bbsetup` calls the objective once to validate it, so step `k` is call `k + 1`.
+    improves_at(step) = (calls = Ref(0); x -> (calls[] += 1) > step ? 1.0 : 2.0)
+
+    res = bboptimize(improves_at(10_003); opts..., MaxFuncEvals = 10_500)
+    @test best_fitness(res) == 1.0
+
+    res = bboptimize(improves_at(4); opts..., MaxStepsWithoutProgress = 3)
+    @test BlackBoxOptim.iterations(res) == 8
+    @test best_fitness(res) == 1.0
+
+    ctrl = bbsetup(x -> 1.0; opts..., MaxStepsWithoutProgress = 3)
+    @test BlackBoxOptim.iterations(bboptimize(ctrl)) == 5
+    @test BlackBoxOptim.iterations(bboptimize(ctrl)) == 4
+
+    # A controller saved without the opt-in marker has no single-objective limit.
+    ctrl = bbsetup(improves_at(10_003); opts..., MaxFuncEvals = 10_500)
+    delete!(ctrl.parameters, :LimitSingleObjectiveStagnation)
+    @test best_fitness(bboptimize(ctrl)) == 1.0
+
+    # `Serialization` reads fields by position, so adding one breaks saved controllers.
+    @test fieldcount(BlackBoxOptim.OptRunController) == 26
+
+    ctrl = bbsetup(
+        x -> (sum(abs2, x), sum(abs2, x .- 1));
+        Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
+        SearchRange = (-5.0, 5.0), NumDimensions = 2, MaxSteps = 10, TraceMode = :silent
+    )
+    bboptimize(ctrl)
+    @test BlackBoxOptim.lastrun(ctrl).max_steps_without_progress == 10_000
+end
